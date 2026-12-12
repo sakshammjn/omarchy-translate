@@ -4,16 +4,19 @@
 # endpoint through the `trans` command (package: translate-shell).
 #
 # Backend contract (any file in bin/backends/ must follow it):
-#   argv:   <target-language-code> <text>
-#   stdout: line 1 = detected source language code (empty if unknown),
+#   argv:   <source-language-code|auto> <target-language-code> <text>
+#   stdout: line 1 = the source language code: the detected one for auto
+#           (empty if unknown), or the one given,
 #           the rest = the translation
 #   exit:   0 ok, 3 not installed, 4 offline / unreachable, anything else
 #           = failure; put a short reason on stderr.
 
 set -uo pipefail
 
-target=$1
-text=$2
+source=$1
+target=$2
+text=$3
+[[ $source == auto ]] && source=""
 host=translate.googleapis.com
 
 command -v trans >/dev/null 2>&1 || {
@@ -31,12 +34,18 @@ trans_run() {
 }
 
 # Detection and translation are separate requests in translate-shell; run
-# them side by side so detection costs no extra time.
-trans_run -brief -identify >"$work/id" 2>/dev/null &
-detect_pid=$!
-trans_run -brief ":$target" >"$work/out" 2>"$work/err"
+# them side by side so detection costs no extra time. A given source needs
+# no detection.
+if [[ -n $source ]]; then
+  printf '%s\n' "$source" >"$work/id"
+  detect_pid=""
+else
+  trans_run -brief -identify >"$work/id" 2>/dev/null &
+  detect_pid=$!
+fi
+trans_run -brief "$source:$target" >"$work/out" 2>"$work/err"
 status=$?
-wait "$detect_pid" 2>/dev/null
+[[ -n $detect_pid ]] && wait "$detect_pid" 2>/dev/null
 
 offline() {
   ! timeout 3 getent hosts "$host" >/dev/null 2>&1

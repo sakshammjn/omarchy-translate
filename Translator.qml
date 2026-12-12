@@ -13,9 +13,15 @@ import "Model.js" as Model
 //
 //   Enter        copy the translation and close
 //   Shift+Enter  new line
-//   Tab          pick the target language (type to filter, Enter to choose)
+//   Tab          choose the language to translate to
+//   Shift+Tab    choose the language to translate from (or detect it)
+//   Ctrl+S       swap the two, carrying the translation up to translate back
+//   Ctrl+P       pin this pair as the default every popup opens with
 //   Ctrl+R       try again after an error
-//   Esc          close (or leave the language picker)
+//   Esc          close (or leave a language picker)
+//
+// Once a pair has been used in a few sessions without being the default,
+// the popup offers to pin it (Ctrl+P), or to stop asking (Ctrl+N).
 //
 // The work happens in bin/translate, which picks a backend from
 // bin/backends/; this file only ever reads its OK/ERR stream.
@@ -34,12 +40,25 @@ Item {
   property bool opened: false
   // "input" while typing, "picker" while choosing a language.
   property string mode: "input"
+  // Which language the picker chooses: "source" or "target".
+  property string pickerFor: "target"
 
+  // The saved state (Model.sanitizeState): last pair, pinned default, usage.
+  property var appState: Model.emptyState()
+  property string sourceCode: Model.autoSource
   property string targetCode: Model.defaultTarget(Commons.I18n.formatLocale)
+  readonly property var currentPair: ({ source: sourceCode, target: targetCode })
+  readonly property bool pinned: Model.samePair(appState.pinned, currentPair)
+  readonly property var swapped: Model.swapPair(currentPair, detectedCode)
+  readonly property bool suggestPin: mode === "input" && Model.shouldSuggestPin(appState, currentPair)
+  // Pairs already counted this session, so a session counts once per pair.
+  property var sessionUsed: ({})
+
   property string detectedCode: ""
   property string translation: ""
   // What the shown translation was made from, to tell a current one from a stale one.
   property string translatedText: ""
+  property string translatedSource: ""
   property string translatedTarget: ""
   property string errorKind: ""
   property string errorMessage: ""
@@ -51,10 +70,13 @@ Item {
 
   property string pickerFilter: ""
   property int pickerIndex: 0
-  readonly property var pickerResults: Model.filterLanguages(pickerFilter)
+  readonly property var pickerResults: pickerFor === "source"
+    ? Model.sourceOptions(pickerFilter, strings.t("source.auto"))
+    : Model.filterLanguages(pickerFilter)
 
   readonly property string pendingText: Model.requestText(input.text)
-  readonly property bool upToDate: translation !== "" && translatedText === pendingText && translatedTarget === targetCode
+  readonly property bool upToDate: translation !== "" && translatedText === pendingText
+    && translatedSource === sourceCode && translatedTarget === targetCode
 
   // The menu surface tokens, as the emoji and clipboard overlays use, so a
   // theme that styles the menu styles this too.
@@ -68,7 +90,7 @@ Item {
   readonly property string fontFamily: Style.font.menuFamily
   readonly property int pad: Style.spacing.panelPadding
   readonly property int gap: Style.spacing.lg
-  readonly property int cardWidth: Math.min(Style.space(620), panel.width - Style.gapsOut * 2)
+  readonly property int cardWidth: Math.min(Style.space(660), panel.width - Style.gapsOut * 2)
   readonly property int rowHeight: Style.spacing.popupRowHeight + Style.spacing.sm
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -77,9 +99,24 @@ Item {
     return decodeURIComponent(Qt.resolvedUrl(relative).toString().replace(/^file:\/\//, ""))
   }
 
+  function languageLabel(code) {
+    return code === Model.autoSource ? strings.t("pair.any") : Model.nativeName(code)
+  }
+
+  function pairLabel(pair) {
+    return strings.t("pair").arg(root.languageLabel(pair.source)).arg(Model.nativeName(pair.target))
+  }
+
   // ---- Shell contract: summon/hide/toggle land here.
 
   function open(payloadJson) {
+    // The overlay is created fresh for each summon, so read the saved state
+    // now (stateFile blocks until it has loaded).
+    root.appState = Model.sanitizeState(stateFile.text())
+    var pair = Model.initialPair(root.appState, Commons.I18n.formatLocale)
+    root.sourceCode = pair.source
+    root.targetCode = pair.target
+    root.sessionUsed = ({})
     root.opened = true
     root.mode = "input"
     root.copyWhenReady = false
@@ -94,6 +131,7 @@ Item {
   function close() {
     root.opened = false
     debounce.stop()
+    root.flushSave()
   }
 
   function dismiss() {
@@ -104,6 +142,28 @@ Item {
   function toggle() {
     if (root.opened) root.dismiss()
     else root.open("{}")
+  }
+
+  // ---- Saving state. Changes in a burst (a pair switch and a usage count)
+  //      are written once; a closing popup writes at once.
+
+  function updateState(next) {
+    root.appState = next
+    saveTimer.restart()
+  }
+
+  function flushSave() {
+    if (!saveTimer.running) return
+    saveTimer.stop()
+    root.writeState()
+  }
+
+  function writeState() {
+    // Detached so a write outlives the overlay closing; the JSON is an
+    // argument, never part of the script.
+    Quickshell.execDetached(["sh", "-c",
+      "mkdir -p -- \"$1\" && printf '%s\\n' \"$2\" > \"$1/state.json.$$\" && mv -f -- \"$1/state.json.$$\" \"$1/state.json\"",
+      "sh", root.stateDir, JSON.stringify(root.appState)])
   }
 
   // ---- Translating.
@@ -133,23 +193,25 @@ Item {
     if (!text) { root.clearTranslation(); return }
     if (root.upToDate) { if (root.copyWhenReady) root.copyAndClose(); return }
     // Already asking for exactly this: wait for that answer rather than ask twice.
-    if (root.busy && root.currentRequest && root.currentRequest.requestText === text
-        && root.currentRequest.requestTarget === root.targetCode) return
+    var pending = root.currentRequest
+    if (root.busy && pending && pending.requestText === text
+        && pending.requestSource === root.sourceCode && pending.requestTarget === root.targetCode) return
 
     root.requestSerial++
     root.busy = true
     var request = requestComponent.createObject(root, {
       serial: root.requestSerial,
       requestText: text,
+      requestSource: root.sourceCode,
       requestTarget: root.targetCode,
-      command: [root.translateScript, root.targetCode, text]
+      command: [root.translateScript, root.sourceCode, root.targetCode, text]
     })
     root.currentRequest = request
     request.running = true
     watchdog.restart()
   }
 
-  function handleResult(serial, text, target, raw) {
+  function handleResult(serial, text, source, target, raw) {
     // A newer request has been made since; its answer is the one to show.
     if (serial !== root.requestSerial) return
     root.busy = false
@@ -161,8 +223,10 @@ Item {
       root.errorKind = ""
       root.translation = result.translation
       root.translatedText = text
+      root.translatedSource = source
       root.translatedTarget = target
-      root.detectedCode = result.detected
+      root.detectedCode = source === Model.autoSource ? result.detected : ""
+      root.countUse({ source: source, target: target })
       if (root.copyWhenReady) root.copyAndClose()
     } else {
       root.copyWhenReady = false
@@ -171,6 +235,17 @@ Item {
       root.errorKind = result.errorKind
       root.errorMessage = result.message
     }
+  }
+
+  // Counts a pair once per session, the signal behind the pin suggestion.
+  function countUse(pair) {
+    var key = Model.pairKey(pair)
+    if (root.sessionUsed[key]) return
+    var used = ({})
+    for (var k in root.sessionUsed) used[k] = true
+    used[key] = true
+    root.sessionUsed = used
+    root.updateState(Model.recordUse(root.appState, pair))
   }
 
   function retry() {
@@ -195,12 +270,49 @@ Item {
     root.dismiss()
   }
 
-  // ---- Target language.
+  // ---- Languages: choosing, swapping, pinning.
 
-  function openPicker() {
+  function setPair(source, target) {
+    var next = Model.sanitizePair({ source: source, target: target })
+    if (!next) return
+    var changed = next.source !== root.sourceCode || next.target !== root.targetCode
+    root.sourceCode = next.source
+    root.targetCode = next.target
+    if (!changed) return
+    root.detectedCode = ""
+    root.updateState(Model.withLast(root.appState, next))
+    if (Model.hasText(input.text)) root.translateNow()
+  }
+
+  // The translation moves up into the box, so swapping translates it back.
+  function swap() {
+    var next = root.swapped
+    if (!next) return
+    var carry = root.upToDate ? root.translation : ""
+    root.sourceCode = next.source
+    root.targetCode = next.target
+    root.detectedCode = ""
+    root.updateState(Model.withLast(root.appState, next))
+    if (carry) {
+      input.text = carry.length > Model.maxInputLength ? carry.slice(0, Model.maxInputLength) : carry
+      input.cursorPosition = input.length
+    }
+    if (Model.hasText(input.text)) root.translateNow()
+  }
+
+  function togglePin() {
+    root.updateState(Model.withPinned(root.appState, root.pinned ? null : root.currentPair))
+  }
+
+  function declinePin() {
+    if (root.suggestPin) root.updateState(Model.dismissSuggestion(root.appState, root.currentPair))
+  }
+
+  function openPicker(which) {
+    root.pickerFor = which
     root.mode = "picker"
     root.pickerFilter = ""
-    root.pickerIndex = Math.max(0, root.indexOfCode(root.pickerResults, root.targetCode))
+    root.pickerIndex = Math.max(0, root.indexOfCode(root.pickerResults, which === "source" ? root.sourceCode : root.targetCode))
     Qt.callLater(function() {
       pickerKeys.forceActiveFocus()
       pickerList.positionViewAtIndex(root.pickerIndex, ListView.Center)
@@ -230,15 +342,10 @@ Item {
     pickerList.positionViewAtIndex(root.pickerIndex, ListView.Contain)
   }
 
-  function chooseTarget(code) {
-    var next = Model.normalizeCode(code)
-    if (!next) return
+  function choose(code) {
     root.closePicker()
-    if (next === root.targetCode) return
-    root.targetCode = next
-    saveTarget.command = ["sh", "-c", "mkdir -p -- \"$1\" && printf '%s\\n' \"$2\" > \"$1/target\"", "sh", root.stateDir, next]
-    saveTarget.running = true
-    if (Model.hasText(input.text)) root.translateNow()
+    if (root.pickerFor === "source") root.setPair(code, root.targetCode)
+    else root.setPair(root.sourceCode, code)
   }
 
   // ---- Processes and timers.
@@ -250,11 +357,12 @@ Item {
       id: request
       property int serial: 0
       property string requestText: ""
+      property string requestSource: ""
       property string requestTarget: ""
 
       stdout: StdioCollector {
         onStreamFinished: {
-          root.handleResult(request.serial, request.requestText, request.requestTarget, text)
+          root.handleResult(request.serial, request.requestText, request.requestSource, request.requestTarget, text)
           Qt.callLater(request.destroy)
         }
       }
@@ -275,9 +383,15 @@ Item {
     interval: 16000
     onTriggered: {
       var stuck = root.currentRequest
-      root.handleResult(root.requestSerial, "", "", "")
+      root.handleResult(root.requestSerial, "", "", "", "")
       if (stuck) stuck.destroy()
     }
+  }
+
+  Timer {
+    id: saveTimer
+    interval: 200
+    onTriggered: root.writeState()
   }
 
   Process {
@@ -294,16 +408,11 @@ Item {
     }
   }
 
-  Process { id: saveTarget }
-
-  // The last target picked, kept across sessions.
   FileView {
-    path: root.stateDir + "/target"
+    id: stateFile
+    path: root.stateDir + "/state.json"
+    blockLoading: true
     printErrors: false
-    onLoaded: {
-      var saved = Model.normalizeCode(text().trim())
-      if (saved) root.targetCode = saved
-    }
   }
 
   // ---- The popup.
@@ -344,6 +453,55 @@ Item {
     }
   }
 
+  // A language chip in the header that opens its picker.
+  component LanguageButton: Rectangle {
+    id: chip
+    property string label: ""
+    property bool active: false
+    property string tooltip: ""
+    signal clicked()
+
+    width: chipRow.implicitWidth + Style.spacing.controlPaddingX * 2
+    height: chipRow.implicitHeight + Style.spacing.xs * 2
+    radius: Style.cornerRadius
+    color: chip.active || chipMouse.containsMouse ? root.selectedBackground : root.faint
+
+    Row {
+      id: chipRow
+      anchors.centerIn: parent
+      spacing: Style.spacing.sm
+
+      Label {
+        anchors.verticalCenter: parent.verticalCenter
+        text: chip.label
+        color: chip.active ? root.accent : root.foreground
+        font.pixelSize: Style.font.bodySmall
+        font.bold: true
+      }
+
+      Label {
+        anchors.verticalCenter: parent.verticalCenter
+        text: "\u{F0140}" // md-chevron-down
+        color: root.dim
+        font.pixelSize: Style.font.bodySmall
+      }
+    }
+
+    MouseArea {
+      id: chipMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: chip.clicked()
+    }
+
+    PanelToolTip {
+      visible: chipMouse.containsMouse
+      text: chip.tooltip
+      fontFamily: root.fontFamily
+    }
+  }
+
   OverlayWindow {
     id: panel
     shown: root.opened
@@ -381,10 +539,10 @@ Item {
         width: card.width - card.contentLeftInset - card.contentRightInset
         spacing: root.gap
 
-        // ---- Header: what we translate from, and to.
+        // ---- Header: from, swap, to, pin.
         Item {
           width: parent.width
-          height: Math.max(titleRow.implicitHeight, targetButton.height)
+          height: Math.max(titleRow.implicitHeight, pairRow.implicitHeight)
 
           Row {
             id: titleRow
@@ -410,69 +568,47 @@ Item {
           }
 
           Row {
+            id: pairRow
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.spacing.md
+            spacing: Style.spacing.sm
 
-            Label {
+            LanguageButton {
               anchors.verticalCenter: parent.verticalCenter
-              text: root.detectedCode
-                ? strings.t("source.detected").arg(Model.nativeName(root.detectedCode))
+              label: root.sourceCode !== Model.autoSource ? Model.nativeName(root.sourceCode)
+                : root.detectedCode ? strings.t("source.detected").arg(Model.nativeName(root.detectedCode))
                 : strings.t("source.auto")
-              color: root.dim
-              font.pixelSize: Style.font.bodySmall
+              active: root.mode === "picker" && root.pickerFor === "source"
+              tooltip: strings.t("source.change")
+              onClicked: root.mode === "picker" && root.pickerFor === "source" ? root.closePicker() : root.openPicker("source")
             }
 
-            Label {
+            PanelActionButton {
               anchors.verticalCenter: parent.verticalCenter
-              // Points along the reading direction.
-              text: Commons.I18n.rightToLeft ? "\u{F004D}" : "\u{F0054}" // md-arrow-left / right
-              color: root.dim
-              font.pixelSize: Style.font.bodySmall
+              iconText: "\u{F04E1}" // md-swap-horizontal
+              tooltipText: strings.t("swap.tooltip")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              enabled: root.swapped !== null
+              onClicked: root.swap()
             }
 
-            Rectangle {
-              id: targetButton
+            LanguageButton {
               anchors.verticalCenter: parent.verticalCenter
-              width: targetRow.implicitWidth + Style.spacing.controlPaddingX * 2
-              height: targetRow.implicitHeight + Style.spacing.xs * 2
-              radius: Style.cornerRadius
-              color: root.mode === "picker" || targetMouse.containsMouse ? root.selectedBackground : root.faint
+              label: Model.nativeName(root.targetCode)
+              active: root.mode === "picker" && root.pickerFor === "target"
+              tooltip: strings.t("target.change")
+              onClicked: root.mode === "picker" && root.pickerFor === "target" ? root.closePicker() : root.openPicker("target")
+            }
 
-              Row {
-                id: targetRow
-                anchors.centerIn: parent
-                spacing: Style.spacing.sm
-
-                Label {
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: Model.nativeName(root.targetCode)
-                  color: root.mode === "picker" ? root.accent : root.foreground
-                  font.pixelSize: Style.font.bodySmall
-                  font.bold: true
-                }
-
-                Label {
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: "\u{F0140}" // md-chevron-down
-                  color: root.dim
-                  font.pixelSize: Style.font.bodySmall
-                }
-              }
-
-              MouseArea {
-                id: targetMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.mode === "picker" ? root.closePicker() : root.openPicker()
-              }
-
-              PanelToolTip {
-                visible: targetMouse.containsMouse
-                text: strings.t("target.change")
-                fontFamily: root.fontFamily
-              }
+            PanelActionButton {
+              anchors.verticalCenter: parent.verticalCenter
+              iconText: root.pinned ? "\u{F0403}" : "\u{F0931}" // md-pin / md-pin-outline
+              tooltipText: root.pinned ? strings.t("pin.unpinTooltip").arg(root.pairLabel(root.currentPair))
+                : strings.t("pin.pinTooltip").arg(root.pairLabel(root.currentPair))
+              foreground: root.pinned ? root.accent : root.dim
+              fontFamily: root.fontFamily
+              onClicked: root.togglePin()
             }
           }
         }
@@ -512,13 +648,22 @@ Item {
             Keys.priority: Keys.BeforeItem
             Keys.onPressed: function(event) {
               var enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+              var ctrl = event.modifiers === Qt.ControlModifier
               if (event.key === Qt.Key_Escape) {
                 root.dismiss()
               } else if (enter && !(event.modifiers & Qt.ShiftModifier)) {
                 root.activate()
-              } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-                root.openPicker()
-              } else if (event.key === Qt.Key_R && event.modifiers === Qt.ControlModifier) {
+              } else if (event.key === Qt.Key_Backtab || (event.key === Qt.Key_Tab && (event.modifiers & Qt.ShiftModifier))) {
+                root.openPicker("source")
+              } else if (event.key === Qt.Key_Tab) {
+                root.openPicker("target")
+              } else if (ctrl && event.key === Qt.Key_S) {
+                root.swap()
+              } else if (ctrl && event.key === Qt.Key_P) {
+                root.togglePin()
+              } else if (ctrl && event.key === Qt.Key_N && root.suggestPin) {
+                root.declinePin()
+              } else if (ctrl && event.key === Qt.Key_R) {
                 root.retry()
               } else {
                 return
@@ -626,6 +771,45 @@ Item {
           }
         }
 
+        // ---- Offer to pin a pair the user keeps coming back to.
+        Rectangle {
+          visible: root.suggestPin
+          width: parent.width
+          height: suggestion.implicitHeight + Style.spacing.md * 2
+          radius: Style.cornerRadius
+          color: root.selectedBackground
+
+          Flow {
+            id: suggestion
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: Style.spacing.controlPaddingX
+            anchors.rightMargin: Style.spacing.controlPaddingX
+            spacing: Style.spacing.xl
+
+            Row {
+              spacing: Style.spacing.md
+
+              Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "\u{F0403}" // md-pin
+                color: root.accent
+                font.pixelSize: Style.font.body
+              }
+
+              Label {
+                anchors.verticalCenter: parent.verticalCenter
+                text: strings.t("pin.suggest").arg(root.pairLabel(root.currentPair))
+                font.pixelSize: Style.font.bodySmall
+              }
+            }
+
+            KeyHint { keys: "Ctrl+P"; label: strings.t("hint.pin") }
+            KeyHint { keys: "Ctrl+N"; label: strings.t("hint.notNow") }
+          }
+        }
+
         // ---- Language picker.
         Column {
           visible: root.mode === "picker"
@@ -652,7 +836,8 @@ Item {
               anchors.rightMargin: Style.spacing.controlPaddingX
               anchors.verticalCenter: parent.verticalCenter
               elide: Text.ElideRight
-              text: root.pickerFilter || strings.t("picker.placeholder")
+              text: root.pickerFilter
+                || (root.pickerFor === "source" ? strings.t("picker.placeholderSource") : strings.t("picker.placeholderTarget"))
               color: root.pickerFilter ? root.foreground : root.dim
               font.pixelSize: Style.font.heading
             }
@@ -664,7 +849,7 @@ Item {
                 root.closePicker()
               } else if (key === Qt.Key_Return || key === Qt.Key_Enter) {
                 var choice = root.pickerResults[root.pickerIndex]
-                if (choice) root.chooseTarget(choice.code)
+                if (choice) root.choose(choice.code)
               } else if (key === Qt.Key_Up) {
                 root.movePicker(-1)
               } else if (key === Qt.Key_Down) {
@@ -695,9 +880,12 @@ Item {
             currentIndex: root.pickerIndex
 
             delegate: Rectangle {
+              id: row
               required property int index
               required property var modelData
               readonly property bool current: index === root.pickerIndex
+              readonly property bool chosen: modelData.code === (root.pickerFor === "source" ? root.sourceCode : root.targetCode)
+              readonly property bool isAuto: modelData.code === Model.autoSource
 
               width: pickerList.width
               height: root.rowHeight
@@ -708,18 +896,19 @@ Item {
                 anchors.left: parent.left
                 anchors.leftMargin: Style.spacing.controlPaddingX
                 anchors.verticalCenter: parent.verticalCenter
-                text: parent.modelData.native
-                color: parent.current ? root.accent : root.foreground
+                text: row.modelData.native
+                color: row.current ? root.accent : root.foreground
                 font.pixelSize: Style.font.title
-                font.bold: parent.modelData.code === root.targetCode
+                font.bold: row.chosen
               }
 
               Label {
+                visible: !row.isAuto
                 anchors.right: parent.right
                 anchors.rightMargin: Style.spacing.controlPaddingX
                 anchors.verticalCenter: parent.verticalCenter
-                text: parent.modelData.name === parent.modelData.native ? parent.modelData.code
-                  : parent.modelData.name + "  ·  " + parent.modelData.code
+                text: row.modelData.name === row.modelData.native ? row.modelData.code
+                  : row.modelData.name + "  ·  " + row.modelData.code
                 color: root.dim
                 font.pixelSize: Style.font.bodySmall
               }
@@ -728,8 +917,8 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onEntered: root.pickerIndex = parent.index
-                onClicked: root.chooseTarget(parent.modelData.code)
+                onEntered: root.pickerIndex = row.index
+                onClicked: root.choose(row.modelData.code)
               }
             }
 
@@ -755,8 +944,10 @@ Item {
           spacing: Style.spacing.xl
 
           KeyHint { visible: root.mode === "input"; keys: "Enter"; label: strings.t("hint.copy") }
-          KeyHint { visible: root.mode === "input"; keys: "Shift+Enter"; label: strings.t("hint.newLine") }
-          KeyHint { visible: root.mode === "input"; keys: "Tab"; label: strings.t("hint.language") }
+          KeyHint { visible: root.mode === "input"; keys: "Shift+Tab"; label: strings.t("hint.from") }
+          KeyHint { visible: root.mode === "input"; keys: "Tab"; label: strings.t("hint.to") }
+          KeyHint { visible: root.mode === "input" && root.swapped !== null; keys: "Ctrl+S"; label: strings.t("hint.swap") }
+          KeyHint { visible: root.mode === "input" && !root.suggestPin; keys: "Ctrl+P"; label: root.pinned ? strings.t("hint.unpin") : strings.t("hint.pin") }
           KeyHint { visible: root.mode === "input" && root.errorKind !== ""; keys: "Ctrl+R"; label: strings.t("hint.retry") }
           KeyHint { visible: root.mode === "picker"; keys: "Enter"; label: strings.t("hint.choose") }
           KeyHint { keys: "Esc"; label: root.mode === "picker" ? strings.t("hint.back") : strings.t("hint.close") }

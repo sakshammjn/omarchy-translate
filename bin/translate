@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# translate <target-language> <text>
+# translate <source-language|auto> <target-language> <text>
 #
 # The one entry point the popup calls. It runs a backend from
 # bin/backends/ and turns whatever that backend did into a single stream
@@ -26,8 +26,9 @@ set -uo pipefail
 backend=${OMARCHY_TRANSLATOR_BACKEND:-translate-shell}
 here=$(dirname -- "$(realpath -- "$0")")
 
-target=${1:-}
-text=${2:-}
+source=${1:-}
+target=${2:-}
+text=${3:-}
 
 fail() {
   printf 'ERR %s\n%s\n' "$1" "$2"
@@ -36,13 +37,14 @@ fail() {
 
 [[ $backend =~ ^[A-Za-z0-9_-]+$ ]] || fail failed "Invalid backend name: $backend"
 [[ -x $here/backends/$backend ]] || fail missing "No backend named \"$backend\" in bin/backends/"
+[[ $source == auto || $source =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$ ]] || fail failed "Invalid source language: $source"
 [[ $target =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$ ]] || fail failed "Invalid target language: $target"
 [[ $text =~ [^[:space:]] ]] || { printf 'OK -\n'; exit 0; }
 
 out=$(mktemp) err=$(mktemp)
 trap 'rm -f -- "$out" "$err"' EXIT
 
-"$here/backends/$backend" "$target" "$text" >"$out" 2>"$err"
+"$here/backends/$backend" "$source" "$target" "$text" >"$out" 2>"$err"
 status=$?
 
 # Only the first few lines of stderr are worth showing in a popup.
@@ -52,6 +54,7 @@ case $status in
   0)
     detected=$(head -n 1 -- "$out")
     [[ $detected =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$ ]] || detected="-"
+    [[ $source != auto && $detected == "-" ]] && detected=$source
     body=$(tail -n +2 -- "$out")
     [[ $body =~ [^[:space:]] ]] || fail failed "${message:-The backend returned no translation.}"
     printf 'OK %s\n%s\n' "$detected" "$body"

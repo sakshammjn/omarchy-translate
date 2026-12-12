@@ -30,18 +30,20 @@ check() { # name expected actual
 }
 run() { PATH="$stub:$PATH" "$root/bin/translate" "$@"; }
 
-check "translates and reports the detected language" $'OK de\n[:fr] Guten Tag' "$(run fr 'Guten Tag')"
-check "text that looks like an option is translated, not parsed" $'OK de\n[:en] -h --help' "$(run en '-h --help')"
-check "markup-shaped text passes through untouched" $'OK de\n[:en] <img src=x>' "$(run en '<img src=x>')"
-check "multi-line text stays whole" $'OK de\n[:en] one\ntwo' "$(run en $'one\ntwo')"
-check "an unrecognised detection becomes -" $'OK -\n[:en] hi' "$(STUB_DETECT='Deutsch!' run en hi)"
-check "blank text needs no backend" "OK -" "$(run fr '   ')"
-check "a refused connection is offline" "ERR offline" "$(STUB_MODE=refused run fr hi | head -n 1)"
-check "a backend error is failed, with its message" $'ERR failed\n[ERROR] Oops, something broke.' "$(STUB_MODE=broken run fr hi)"
-check "an empty translation is failed" "ERR failed" "$(STUB_MODE=empty run fr hi | head -n 1)"
-check "an invalid target is refused" "ERR failed" "$(run 'fr;rm' hi | head -n 1)"
-check "an unknown backend is missing" "ERR missing" "$(OMARCHY_TRANSLATOR_BACKEND=nope run fr hi | head -n 1)"
-check "a backend name cannot walk out of bin/backends" "ERR failed" "$(OMARCHY_TRANSLATOR_BACKEND=../x run fr hi | head -n 1)"
+check "translates and reports the detected language" $'OK de\n[:fr] Guten Tag' "$(run auto fr 'Guten Tag')"
+check "text that looks like an option is translated, not parsed" $'OK de\n[:en] -h --help' "$(run auto en '-h --help')"
+check "markup-shaped text passes through untouched" $'OK de\n[:en] <img src=x>' "$(run auto en '<img src=x>')"
+check "multi-line text stays whole" $'OK de\n[:en] one\ntwo' "$(run auto en $'one\ntwo')"
+check "an unrecognised detection becomes -" $'OK -\n[:en] hi' "$(STUB_DETECT='Deutsch!' run auto en hi)"
+check "blank text needs no backend" "OK -" "$(run auto fr '   ')"
+check "a refused connection is offline" "ERR offline" "$(STUB_MODE=refused run auto fr hi | head -n 1)"
+check "a backend error is failed, with its message" $'ERR failed\n[ERROR] Oops, something broke.' "$(STUB_MODE=broken run auto fr hi)"
+check "an empty translation is failed" "ERR failed" "$(STUB_MODE=empty run auto fr hi | head -n 1)"
+check "an invalid target is refused" "ERR failed" "$(run auto 'fr;rm' hi | head -n 1)"
+check "a given source is passed to trans and reported back" $'OK en\n[en:fr] hello' "$(run en fr hello)"
+check "an invalid source is refused" "ERR failed" "$(run 'x;y' fr hi | head -n 1)"
+check "an unknown backend is missing" "ERR missing" "$(OMARCHY_TRANSLATOR_BACKEND=nope run auto fr hi | head -n 1)"
+check "a backend name cannot walk out of bin/backends" "ERR failed" "$(OMARCHY_TRANSLATOR_BACKEND=../x run auto fr hi | head -n 1)"
 
 echo "backend: $pass passed, $fail failed"
 (( fail == 0 ))
