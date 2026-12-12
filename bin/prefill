@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#
+# prefill [max-bytes]
+#
+# Prints the text to start the popup with: the current selection (the
+# Wayland primary selection) if there is one, otherwise the clipboard, as
+# long as it is text. Prints nothing if neither holds text.
+
+set -uo pipefail
+
+max=${1:-20000}
+[[ $max =~ ^[0-9]+$ ]] || max=20000
+
+read_text() {
+  local types
+  types=$(timeout 1 wl-paste "$@" --list-types 2>/dev/null) || return 1
+  grep -qE '^(text/plain|UTF8_STRING|STRING|TEXT)' <<<"$types" || return 1
+  timeout 1 wl-paste "$@" --no-newline --type text 2>/dev/null | head -c "$max"
+}
+
+for source in primary clipboard; do
+  if [[ $source == primary ]]; then
+    text=$(read_text --primary)
+  else
+    text=$(read_text)
+  fi
+  if [[ $text =~ [^[:space:]] ]]; then
+    printf '%s' "$text"
+    exit 0
+  fi
+done

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+#
+# Exercises bin/translate and the translate-shell backend against a fake
+# `trans`, so it runs offline and without translate-shell installed.
+
+set -uo pipefail
+
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+stub=$(mktemp -d)
+trap 'rm -rf -- "$stub"' EXIT
+
+cat >"$stub/trans" <<'STUB'
+#!/usr/bin/env bash
+input=$(cat)
+for arg in "$@"; do [[ $arg == -identify ]] && { echo "${STUB_DETECT-de}"; exit 0; }; done
+case ${STUB_MODE:-ok} in
+  ok)      printf '[%s] %s\n' "${@: -1}" "$input" ;;
+  empty)   exit 0 ;;
+  refused) echo "Connection refused" >&2; exit 1 ;;
+  broken)  echo "[ERROR] Oops, something broke." >&2; exit 2 ;;
+esac
+STUB
+chmod +x "$stub/trans"
+
+pass=0 fail=0
+check() { # name expected actual
+  if [[ $2 == "$3" ]]; then pass=$((pass + 1)); else
+    fail=$((fail + 1)); printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"
+  fi
+}
+run() { PATH="$stub:$PATH" "$root/bin/translate" "$@"; }
+
+check "translates and reports the detected language" $'OK de\n[:fr] Guten Tag' "$(run fr 'Guten Tag')"
+check "text that looks like an option is translated, not parsed" $'OK de\n[:en] -h --help' "$(run en '-h --help')"
+check "markup-shaped text passes through untouched" $'OK de\n[:en] <img src=x>' "$(run en '<img src=x>')"
+check "multi-line text stays whole" $'OK de\n[:en] one\ntwo' "$(run en $'one\ntwo')"
+check "an unrecognised detection becomes -" $'OK -\n[:en] hi' "$(STUB_DETECT='Deutsch!' run en hi)"
+check "blank text needs no backend" "OK -" "$(run fr '   ')"
+check "a refused connection is offline" "ERR offline" "$(STUB_MODE=refused run fr hi | head -n 1)"
+check "a backend error is failed, with its message" $'ERR failed\n[ERROR] Oops, something broke.' "$(STUB_MODE=broken run fr hi)"
+check "an empty translation is failed" "ERR failed" "$(STUB_MODE=empty run fr hi | head -n 1)"
+check "an invalid target is refused" "ERR failed" "$(run 'fr;rm' hi | head -n 1)"
+check "an unknown backend is missing" "ERR missing" "$(OMARCHY_TRANSLATOR_BACKEND=nope run fr hi | head -n 1)"
+check "a backend name cannot walk out of bin/backends" "ERR failed" "$(OMARCHY_TRANSLATOR_BACKEND=../x run fr hi | head -n 1)"
+
+echo "backend: $pass passed, $fail failed"
+(( fail == 0 ))
