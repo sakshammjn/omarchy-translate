@@ -42,6 +42,7 @@ check "an empty translation is failed" "ERR failed" "$(STUB_MODE=empty run auto 
 check "an invalid target is refused" "ERR failed" "$(run auto 'fr;rm' hi | head -n 1)"
 check "a given source is passed to trans and reported back" $'OK en\n[en:fr] hello' "$(run en fr hello)"
 check "an invalid source is refused" "ERR failed" "$(run 'x;y' fr hi | head -n 1)"
+check "the old <target> <text> form still works, detecting the source" $'OK de\n[:fr] Guten Tag' "$(run fr 'Guten Tag')"
 check "an unknown backend is missing" "ERR missing" "$(OMARCHY_TRANSLATOR_BACKEND=nope run auto fr hi | head -n 1)"
 check "a backend name cannot walk out of bin/backends" "ERR failed" "$(OMARCHY_TRANSLATOR_BACKEND=../x run auto fr hi | head -n 1)"
 

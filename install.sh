@@ -125,7 +125,9 @@ else
 fi
 
 say "Enabling it"
-omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
+# A full reload, not just a rescan: it clears the shell's QML cache, so an
+# update to a popup that isn't open right now takes effect at once.
+omarchy-shell shell reloadPlugins >/dev/null 2>&1 || true
 if [[ $bar == true ]]; then
   omarchy bar put "$id"
 elif ! edit_shell_json '

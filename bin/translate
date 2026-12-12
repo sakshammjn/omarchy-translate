@@ -26,6 +26,13 @@ set -uo pipefail
 backend=${OMARCHY_TRANSLATOR_BACKEND:-translate-shell}
 here=$(dirname -- "$(realpath -- "$0")")
 
+# The earlier two-argument form, <target> <text>, still works and means
+# "detect the source": a shell that has cached an older popup keeps working
+# until it reloads the plugin.
+if (( $# == 2 )); then
+  set -- auto "$1" "$2"
+fi
+
 source=${1:-}
 target=${2:-}
 text=${3:-}
