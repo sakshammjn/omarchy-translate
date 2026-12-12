@@ -52,7 +52,7 @@ omarchy pkg add translate-shell
 ## Install
 
 ```bash
-git clone <this repo> ~/Projects/omarchy-translator
+git clone https://github.com/sakshammjn/omarchy-translate.git ~/Projects/omarchy-translator
 cd ~/Projects/omarchy-translator
 ./install.sh            # add --deps to install translate-shell too
 ```
