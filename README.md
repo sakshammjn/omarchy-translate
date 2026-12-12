@@ -2,9 +2,7 @@
 
 A keyboard-driven translation popup for the [Omarchy](https://omarchy.org) shell. Press a key, type or paste, and the translation appears underneath as you type. Press Enter and it's on your clipboard.
 
-![Translator popup](docs/screenshot.png)
-
-> Screenshot placeholder: add `docs/screenshot.png`.
+![The translator popup translating an English quote into French, with English → French pinned as the default](docs/screenshot.png)
 
 ## What it does
 
