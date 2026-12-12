@@ -199,3 +199,149 @@ function parseResult(raw) {
   return { ok: false, detected: "", translation: "", errorKind: "failed",
            message: "The translator script gave no answer." }
 }
+
+// ---- Language pairs, swapping, and the pinned default.
+//
+// A pair is { source, target }: source is "auto" (detect it) or a code.
+// The saved state, in ~/.local/state/omarchy-translator/state.json:
+//   last       the pair used most recently
+//   pinned     the default pair every popup opens with, or null
+//   usage      how many popup sessions each pair was used in ("auto>en": 4)
+//   dismissed  pairs the user declined to pin, never suggested again
+
+var autoSource = "auto"
+// Sessions with a pair before the popup offers to pin it.
+var suggestAfter = 3
+var maxUsageEntries = 40
+var maxDismissed = 40
+
+function normalizeSource(code) {
+  return String(code || "").trim().toLowerCase() === autoSource ? autoSource : normalizeCode(code)
+}
+
+function pairKey(pair) {
+  return pair.source + ">" + pair.target
+}
+
+function samePair(a, b) {
+  return !!a && !!b && a.source === b.source && a.target === b.target
+}
+
+function sanitizePair(value) {
+  if (!value || typeof value !== "object") return null
+  var source = normalizeSource(value.source)
+  var target = normalizeCode(value.target)
+  return source && target ? { source: source, target: target } : null
+}
+
+function pairFromKey(key) {
+  var parts = String(key || "").split(">")
+  return parts.length === 2 ? sanitizePair({ source: parts[0], target: parts[1] }) : null
+}
+
+function emptyState() {
+  return { last: null, pinned: null, usage: {}, dismissed: [] }
+}
+
+// Accepts the file's text (or an object) and returns a well-formed state,
+// dropping anything unknown, malformed or oversized.
+function sanitizeState(raw) {
+  var data = raw
+  if (typeof raw === "string") {
+    try { data = JSON.parse(raw) } catch (e) { data = null }
+  }
+  var state = emptyState()
+  if (!data || typeof data !== "object" || Array.isArray(data)) return state
+
+  state.last = sanitizePair(data.last)
+  state.pinned = sanitizePair(data.pinned)
+
+  var counts = []
+  if (data.usage && typeof data.usage === "object" && !Array.isArray(data.usage)) {
+    for (var key in data.usage) {
+      var pair = pairFromKey(key)
+      var count = Math.floor(Number(data.usage[key]))
+      if (pair && isFinite(count) && count > 0) counts.push({ key: pairKey(pair), count: Math.min(count, 1000000) })
+    }
+  }
+  counts.sort(function(a, b) { return b.count - a.count })
+  for (var i = 0; i < counts.length && i < maxUsageEntries; i++) state.usage[counts[i].key] = counts[i].count
+
+  if (Array.isArray(data.dismissed)) {
+    for (var j = 0; j < data.dismissed.length && state.dismissed.length < maxDismissed; j++) {
+      var dismissed = pairFromKey(data.dismissed[j])
+      if (dismissed && state.dismissed.indexOf(pairKey(dismissed)) === -1) state.dismissed.push(pairKey(dismissed))
+    }
+  }
+  return state
+}
+
+function copyState(state) {
+  return sanitizeState(JSON.parse(JSON.stringify(state || emptyState())))
+}
+
+// What a popup opens with: the pinned default, else the last pair used,
+// else detect → the interface language.
+function initialPair(state, uiLocale) {
+  if (state && state.pinned) return { source: state.pinned.source, target: state.pinned.target }
+  if (state && state.last) return { source: state.last.source, target: state.last.target }
+  return { source: autoSource, target: defaultTarget(uiLocale) }
+}
+
+function withLast(state, pair) {
+  var next = copyState(state)
+  next.last = sanitizePair(pair)
+  return next
+}
+
+function withPinned(state, pair) {
+  var next = copyState(state)
+  next.pinned = pair ? sanitizePair(pair) : null
+  return next
+}
+
+function recordUse(state, pair) {
+  var next = copyState(state)
+  var clean = sanitizePair(pair)
+  if (!clean) return next
+  var key = pairKey(clean)
+  next.usage[key] = (next.usage[key] || 0) + 1
+  return sanitizeState(next)
+}
+
+function dismissSuggestion(state, pair) {
+  var next = copyState(state)
+  var clean = sanitizePair(pair)
+  if (clean && next.dismissed.indexOf(pairKey(clean)) === -1) next.dismissed.push(pairKey(clean))
+  return sanitizeState(next)
+}
+
+// Offer to pin a pair once it has been used in enough sessions, unless it
+// already is the default or the user said no to it.
+function shouldSuggestPin(state, pair) {
+  var clean = sanitizePair(pair)
+  if (!state || !clean || samePair(state.pinned, clean)) return false
+  var key = pairKey(clean)
+  return (state.usage[key] || 0) >= suggestAfter && state.dismissed.indexOf(key) === -1
+}
+
+// Swapping turns the target into the source and the source into the
+// target. A detected source stands in for "auto"; with nothing detected
+// there is nothing to swap to.
+function swapPair(pair, detected) {
+  var clean = sanitizePair(pair)
+  if (!clean) return null
+  var from = clean.source === autoSource ? normalizeCode(detected) : clean.source
+  if (!from || from === clean.target) return null
+  return { source: clean.target, target: from }
+}
+
+// The source picker: "detect" first, then the languages.
+function sourceOptions(query, autoLabel) {
+  var list = filterLanguages(query)
+  var q = String(query || "").trim().toLowerCase()
+  var label = String(autoLabel || "Detect language")
+  if (!q || autoSource.indexOf(q) === 0 || label.toLowerCase().indexOf(q) !== -1)
+    list.unshift({ code: autoSource, name: label, native: label })
+  return list
+}

@@ -6,7 +6,8 @@ const assert = require("assert")
 
 const source = fs.readFileSync(path.join(__dirname, "..", "Model.js"), "utf8").replace(/^\.pragma library\s*$/m, "")
 const Model = {}
-vm.runInNewContext(source + "\n;Object.assign(exports, { languages, findLanguage, normalizeCode, nativeName, englishName, defaultTarget, filterLanguages, hasText, requestText, parseResult, maxInputLength, maxOutputLength, maxMessageLength })", { exports: Model })
+const names = [...source.matchAll(/^(?:function|var) ([A-Za-z_]\w*)/gm)].map(m => m[1])
+vm.runInNewContext(source + "\n;Object.assign(exports, { " + names.join(", ") + " })", { exports: Model })
 
 let passed = 0
 function test(name, fn) {
@@ -97,6 +98,76 @@ test("request text is trimmed and capped", () => {
   assert.strictEqual(Model.requestText("  hi \n"), "hi")
   assert.strictEqual(Model.requestText("a".repeat(9000)).length, Model.maxInputLength)
   assert.strictEqual(Model.hasText(" \n\t"), false)
+})
+
+
+// ---- Pairs, swapping, pinning.
+const plain = v => JSON.parse(JSON.stringify(v))
+const P = (source, target) => ({ source, target })
+
+test("first run opens detect → interface language", () => {
+  assert.deepStrictEqual(plain(Model.initialPair(Model.emptyState(), "de-DE")), P("auto", "de"))
+})
+
+test("the pinned default wins over the last pair", () => {
+  let state = Model.withLast(Model.emptyState(), P("de", "en"))
+  assert.deepStrictEqual(plain(Model.initialPair(state, "en")), P("de", "en"))
+  state = Model.withPinned(state, P("en", "fr"))
+  assert.deepStrictEqual(plain(Model.initialPair(state, "en")), P("en", "fr"))
+  state = Model.withPinned(state, null)
+  assert.deepStrictEqual(plain(Model.initialPair(state, "en")), P("de", "en"))
+})
+
+test("swap exchanges a fixed source and target", () => {
+  assert.deepStrictEqual(plain(Model.swapPair(P("en", "fr"), "")), P("fr", "en"))
+})
+
+test("swap uses the detected language for auto, and refuses without one", () => {
+  assert.deepStrictEqual(plain(Model.swapPair(P("auto", "en"), "de")), P("en", "de"))
+  assert.strictEqual(Model.swapPair(P("auto", "en"), ""), null)
+  assert.strictEqual(Model.swapPair(P("auto", "en"), "en"), null)
+})
+
+test("a pair is suggested for pinning after enough sessions", () => {
+  let state = Model.emptyState()
+  for (let i = 0; i < Model.suggestAfter - 1; i++) state = Model.recordUse(state, P("auto", "en"))
+  assert.strictEqual(Model.shouldSuggestPin(state, P("auto", "en")), false)
+  state = Model.recordUse(state, P("auto", "en"))
+  assert.strictEqual(Model.shouldSuggestPin(state, P("auto", "en")), true)
+})
+
+test("no suggestion for the pinned pair or a declined one", () => {
+  let state = Model.emptyState()
+  for (let i = 0; i < 5; i++) state = Model.recordUse(state, P("de", "en"))
+  assert.strictEqual(Model.shouldSuggestPin(Model.withPinned(state, P("de", "en")), P("de", "en")), false)
+  assert.strictEqual(Model.shouldSuggestPin(Model.dismissSuggestion(state, P("de", "en")), P("de", "en")), false)
+})
+
+test("saved state is validated: junk, bad codes and oversized maps are dropped", () => {
+  assert.deepStrictEqual(plain(Model.sanitizeState("not json")), plain(Model.emptyState()))
+  assert.deepStrictEqual(plain(Model.sanitizeState("[1,2]")), plain(Model.emptyState()))
+  const usage = {}
+  for (let i = 0; i < 100; i++) usage["auto>" + Model.languages[i % Model.languages.length].code] = i + 1
+  usage["xx>yy"] = 50; usage["auto>en"] = "lots"; usage["<b>>fr"] = 9
+  const state = Model.sanitizeState(JSON.stringify({ last: P("EN", "fr"), pinned: P("zz", "fr"), usage, dismissed: ["auto>en", "auto>en", "x>y", 7] }))
+  assert.deepStrictEqual(plain(state.last), P("en", "fr"))
+  assert.strictEqual(state.pinned, null)
+  assert.ok(Object.keys(state.usage).length <= Model.maxUsageEntries)
+  assert.ok(!("xx>yy" in state.usage) && !("<b>>fr" in state.usage))
+  assert.deepStrictEqual(plain(state.dismissed), ["auto>en"])
+})
+
+test("state round-trips through JSON", () => {
+  let state = Model.withPinned(Model.withLast(Model.emptyState(), P("auto", "ja")), P("en", "fr"))
+  state = Model.recordUse(state, P("auto", "ja"))
+  assert.deepStrictEqual(plain(Model.sanitizeState(JSON.stringify(state))), plain(state))
+})
+
+test("the source picker offers detection first, and filters it like a language", () => {
+  assert.strictEqual(Model.sourceOptions("", "Detect language")[0].code, "auto")
+  assert.strictEqual(Model.sourceOptions("det", "Detect language")[0].code, "auto")
+  assert.strictEqual(Model.sourceOptions("fr", "Detect language")[0].code, "fr")
+  assert.strictEqual(Model.sourceOptions("", "Detect language").length, Model.languages.length + 1)
 })
 
 console.log("model: " + passed + " passed" + (process.exitCode ? ", some failed" : ""))
