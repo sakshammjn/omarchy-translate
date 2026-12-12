@@ -100,6 +100,11 @@ command -v trans >/dev/null || warn "Missing translate-shell: install it with  o
 say "Checking the plugin"
 omarchy plugin validate "$src"
 
+# A shell that has already shown the popup keeps serving its cached copy of
+# the QML, even across a plugin reload; only a shell restart picks up new code.
+upgrade=false
+[[ -e $dest || -L $dest ]] && upgrade=true
+
 say "Installing into $dest"
 mkdir -p -- "$plugins_dir"
 if [[ -L $dest ]]; then
@@ -125,9 +130,7 @@ else
 fi
 
 say "Enabling it"
-# A full reload, not just a rescan: it clears the shell's QML cache, so an
-# update to a popup that isn't open right now takes effect at once.
-omarchy-shell shell reloadPlugins >/dev/null 2>&1 || true
+omarchy-shell shell rescanPlugins >/dev/null 2>&1 || true
 if [[ $bar == true ]]; then
   omarchy bar put "$id"
 elif ! edit_shell_json '
@@ -150,3 +153,6 @@ if [[ $bind == true ]]; then
 fi
 
 say "Installed. Press $key to translate."
+if [[ $upgrade == true ]]; then
+  warn "If the shell already ran an older version, restart it to load this one: omarchy restart shell"
+fi

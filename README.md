@@ -66,6 +66,10 @@ cd ~/Projects/omarchy-translator
 
 `./install.sh --uninstall` reverses all four steps.
 
+### Updating
+
+With the symlinked install, `git pull` updates the files in place. The shell keeps a cached copy of a popup it has already shown, even across a plugin reload, so run `omarchy restart shell` after an update to load the new version.
+
 ### Installing by hand
 
 ```bash
@@ -142,7 +146,7 @@ omarchy plugin validate .
 omarchy agent look plugin .    # renders the bar button and lists QML errors
 ```
 
-With the symlinked install, saving any file reloads the plugin in the running shell. Text from the clipboard, the backend and its errors is untrusted, so every text element in the QML is `PlainText`, and `tests/plaintext-test.sh` enforces that.
+With the symlinked install, saving a file reloads the bar button in the running shell, but the popup's QML stays cached once it has been shown: run `omarchy restart shell` to see changes to `Translator.qml` or `Model.js`. Text from the clipboard, the backend and its errors is untrusted, so every text element in the QML is `PlainText`, and `tests/plaintext-test.sh` enforces that.
 
 ## License
 
