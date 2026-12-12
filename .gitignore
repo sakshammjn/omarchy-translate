@@ -1,0 +1,11 @@
+# Editor and OS clutter
+*.swp
+*~
+.DS_Store
+.vscode/
+.idea/
+
+# Local previews and test output
+*.png
+!docs/*.png
+/tmp/
