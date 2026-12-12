@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "saksham.translator",
+  "name": "Translator",
+  "version": "0.1.0",
+  "author": "saksham",
+  "description": "A keyboard-driven popup that translates text live",
+  "kinds": ["overlay", "bar-widget"],
+  "entryPoints": {
+    "overlay": "Translator.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Translator",
+    "description": "Opens the translator popup",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

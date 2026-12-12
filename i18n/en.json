@@ -1,0 +1,23 @@
+{
+  "title": "Translate",
+  "placeholder": "Type or paste text to translate",
+  "source.auto": "Detect language",
+  "source.detected": "%1 detected",
+  "target.change": "Change language",
+  "picker.placeholder": "Search languages",
+  "picker.noMatches": "No language matches “%1”",
+  "status.translating": "Translating…",
+  "status.empty": "The translation appears here as you type.",
+  "hint.copy": "copy",
+  "hint.newLine": "new line",
+  "hint.language": "language",
+  "hint.choose": "choose",
+  "hint.back": "back",
+  "hint.close": "close",
+  "hint.retry": "try again",
+  "error.offline": "You're offline",
+  "error.offlineDetail": "The translation service can't be reached. Check your connection and try again.",
+  "error.missing": "The translation backend isn't installed",
+  "error.failed": "Translation failed",
+  "tooltip": "Translate text"
+}
