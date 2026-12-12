@@ -10,8 +10,10 @@ A keyboard-driven translation popup for the [Omarchy](https://omarchy.org) shell
 
 - **Opens from a keybind** (`SUPER + ALT + T`) as an overlay on the focused monitor, drawn with your current Omarchy theme, font and motion settings. It uses the same menu surface colors as the emoji picker and clipboard manager, so it changes along with your theme.
 - **Live translation**: the text is translated 400 ms after you stop typing. A translation that no longer matches the text above it dims until the new one arrives.
-- **Auto-detects the source language** and shows it in the header ("Deutsch detected").
-- **Target language picker** (Tab): type to filter by native name, English name or code, use ↑/↓ to move, and Enter to choose. Your choice is remembered in `~/.local/state/omarchy-translator/target`. Until you pick one, the target is your Omarchy interface language.
+- **From and to pickers**: Tab chooses the language to translate to, and Shift+Tab the language to translate from. "Detect language" is the first choice in the from picker; when detecting, the header names what it found ("Deutsch detected"). In either picker, type to filter by native name, English name or code, use ↑/↓ to move, and Enter to choose.
+- **Swap** (Ctrl+S or the ⇄ button): the two languages trade places, and the translation moves up into the box so it is translated back. When the source is "detect", the detected language is used.
+- **A pinned default pair** (Ctrl+P or the pin button): every popup opens with it, whatever you switched to last time. Ctrl+P on the pinned pair unpins it. Without a pin, the popup opens with the pair you used last, or detect → your Omarchy interface language on first run.
+- **Pin suggestions**: once you have used a pair that isn't your default in 3 separate sessions, the popup offers to pin it. Ctrl+P pins it, and Ctrl+N stops it asking about that pair.
 - **Prefill**: if text is selected (the Wayland primary selection), or else if there is text on the clipboard, the popup opens with it filled in, selected and already translating. Start typing to replace it.
 - **Clear error states** for being offline, a backend that isn't installed, and a backend that failed. Each shows the reason, and Ctrl+R retries.
 - **Optional bar button** that toggles the popup.
@@ -23,9 +25,15 @@ A keyboard-driven translation popup for the [Omarchy](https://omarchy.org) shell
 | `SUPER + ALT + T` | Open or close the popup |
 | `Enter` | Copy the translation (with `wl-copy`) and close. If the translation is still on its way, it is copied the moment it arrives. |
 | `Shift + Enter` | New line |
-| `Tab` | Choose the target language |
+| `Tab` | Choose the language to translate **to** |
+| `Shift + Tab` | Choose the language to translate **from** (or detect it) |
+| `Ctrl + S` | Swap the two languages and translate back |
+| `Ctrl + P` | Pin this pair as your default, or unpin it |
+| `Ctrl + N` | Decline a pin suggestion for this pair |
 | `Ctrl + R` | Try again after an error |
-| `Esc` | Close (or leave the language picker) |
+| `Esc` | Close (or leave a language picker) |
+
+Pairs, the pin and usage counts are kept in `~/.local/state/omarchy-translator/state.json`. Delete it to start over.
 
 ## Dependencies
 
@@ -96,19 +104,19 @@ translate-shell fits a popup you open dozens of times a day. It's a single small
 
 ### Swapping the backend
 
-The popup only calls `bin/translate <target> <text>`. That wrapper runs `bin/backends/<name>`, which defaults to `translate-shell`, and turns its result into a single `OK`/`ERR` stream for the QML. To add a backend, drop an executable into `bin/backends/` that follows this contract:
+The popup only calls `bin/translate <source|auto> <target> <text>`. That wrapper runs `bin/backends/<name>`, which defaults to `translate-shell`, and turns its result into a single `OK`/`ERR` stream for the QML. To add a backend, drop an executable into `bin/backends/` that follows this contract:
 
-- **argv:** `<target-language-code> <text>`
-- **stdout:** line 1 is the detected source language code (leave it empty if unknown), and the rest is the translation
+- **argv:** `<source-language-code|auto> <target-language-code> <text>`
+- **stdout:** line 1 is the source language code (the detected one for `auto`, left empty if unknown), and the rest is the translation
 - **exit code:** `0` ok, `3` not installed, `4` offline/unreachable, anything else a failure. Put a short reason on stderr.
 
-Then select it with `OMARCHY_TRANSLATOR_BACKEND=<name>` in the shell's environment (for example a file in `~/.config/uwsm/env.d/`), or change the default in `bin/translate`. Here's a starting point for argos-translate (untested here; Argos uses plain codes like `zh` and can't detect the source on its own):
+Then select it with `OMARCHY_TRANSLATOR_BACKEND=<name>` in the shell's environment (for example a file in `~/.config/uwsm/env.d/`), or change the default in `bin/translate`. Here's a starting point for argos-translate (untested here; Argos uses plain codes like `zh` and can't detect the source on its own, so `auto` falls back to `ARGOS_SOURCE`):
 
 ```bash
 #!/usr/bin/env bash
 # bin/backends/argos: offline, private. pipx install argostranslate, then install language packages.
-target=${1%%-*} text=$2
-source=${ARGOS_SOURCE:-en}
+source=${1%%-*} target=${2%%-*} text=$3
+[[ $source == auto ]] && source=${ARGOS_SOURCE:-en}
 command -v argos-translate >/dev/null || { echo "argos-translate is not installed" >&2; exit 3; }
 printf '%s\n' "$source"
 argos-translate --from "$source" --to "$target" "$text" || exit 1
