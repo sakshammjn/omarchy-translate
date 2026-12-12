@@ -105,8 +105,17 @@ mkdir -p -- "$plugins_dir"
 if [[ -L $dest ]]; then
   rm -f -- "$dest"
 elif [[ -e $dest ]]; then
-  mv -- "$dest" "$dest.bak.$(date +%s)"
-  warn "An existing $dest was moved aside to $dest.bak.*"
+  if [[ $(jq -r '.id // empty' "$dest/manifest.json" 2>/dev/null) == "$id" ]]; then
+    # An earlier copied install of this plugin: replace it.
+    rm -rf -- "$dest"
+  else
+    # Something else at this path. Move it out of the plugins folder, where
+    # a second copy would be scanned as a plugin too.
+    aside="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-translator/replaced-$(date +%s)"
+    mkdir -p -- "$(dirname -- "$aside")"
+    mv -- "$dest" "$aside"
+    warn "Moved what was at $dest to $aside"
+  fi
 fi
 if [[ $mode == link ]]; then
   ln -s -- "$src" "$dest"
