@@ -5,6 +5,10 @@
 # Prints the text to start the popup with: the current selection (the
 # Wayland primary selection) if there is one, otherwise the clipboard, as
 # long as it is text. Prints nothing if neither holds text.
+#
+# Prefilled text is translated straight away, which sends it to the backend
+# (Google, for translate-shell). Anything a password manager marked as
+# secret is skipped, so a copied password never leaves the machine.
 
 set -uo pipefail
 
@@ -15,6 +19,7 @@ read_text() {
   local types
   types=$(timeout 1 wl-paste "$@" --list-types 2>/dev/null) || return 1
   grep -qE '^(text/plain|UTF8_STRING|STRING|TEXT)' <<<"$types" || return 1
+  grep -q '^x-kde-passwordManagerHint' <<<"$types" && return 1
   timeout 1 wl-paste "$@" --no-newline --type text 2>/dev/null | head -c "$max"
 }
 
